@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = ["crates/sama-types", "crates/sama-coingecko", "crates/sama-jupiter", "crates/sama-api"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+async-trait = "0.1"
+http-body-util = "0.1"
+sha2 = "0.10"
+axum = { version = "0.8", features = ["ws", "macros"] }
+base64 = "0.22"
+bs58 = "0.5"
+ed25519-dalek = "2"
+jsonwebtoken = "9"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rust_decimal = { version = "1", features = ["serde-str"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time", "sync"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["cors", "compression-gzip", "trace", "timeout", "limit", "request-id", "set-header"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+ts-rs = { version = "10", features = ["serde-compat", "no-serde-warnings"] }
+ulid = "1"
+wiremock = "0.6"
+
+sama-types = { path = "crates/sama-types" }
+sama-coingecko = { path = "crates/sama-coingecko" }
+sama-jupiter = { path = "crates/sama-jupiter" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"

@@ -1,0 +1,5 @@
+[env]
+# ts-rs writes every exported type here; `bun run types:export` in sama-packages copies it into @sama/api-types.
+TS_RS_EXPORT_DIR = { value = "crates/sama-api/bindings", relative = true }
+# Counters (Ms, batch numbers) are far below 2^53, so the wire type is number, not bigint. Atoms stay strings.
+TS_RS_LARGE_INT = "number"
