@@ -20,7 +20,13 @@ async fn main() -> anyhow::Result<()> {
     anyhow::ensure!(secret.len() >= 32, "SAMA_JWT_SECRET must be at least 32 characters");
     let program = Address::parse(&env_or("SAMA_PROGRAM_ID", "11111111111111111111111111111111")).context("SAMA_PROGRAM_ID")?;
     let auth_pda = Address::parse(&env_or("SAMA_AUTH_PDA", "11111111111111111111111111111111")).context("SAMA_AUTH_PDA")?;
-    let cfg = Config::local(program, auth_pda, secret.into_bytes());
+    let mut cfg = Config::local(program, auth_pda, secret.into_bytes());
+    // Sign-In With Solana only issues a challenge for these hosts (the browser's `location.host`, port included).
+    if let Ok(list) = std::env::var("SAMA_ALLOWED_DOMAINS") {
+        let hosts: Vec<String> = list.split(',').map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()).collect();
+        anyhow::ensure!(!hosts.is_empty(), "SAMA_ALLOWED_DOMAINS is set but empty");
+        cfg.allowed_domains = hosts;
+    }
 
     let defs = match std::env::var("SAMA_ASSETS_FILE") {
         Ok(path) => assets::from_json(&std::fs::read_to_string(&path).with_context(|| format!("read {path}"))?).map_err(|e| anyhow::anyhow!(e))?,
