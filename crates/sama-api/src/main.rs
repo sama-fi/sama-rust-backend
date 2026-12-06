@@ -22,14 +22,21 @@ async fn main() -> anyhow::Result<()> {
     let auth_pda = Address::parse(&env_or("SAMA_AUTH_PDA", "11111111111111111111111111111111")).context("SAMA_AUTH_PDA")?;
     let cfg = Config::local(program, auth_pda, secret.into_bytes());
 
-    let defs = assets::placeholder_universe();
+    let defs = match std::env::var("SAMA_ASSETS_FILE") {
+        Ok(path) => assets::from_json(&std::fs::read_to_string(&path).with_context(|| format!("read {path}"))?).map_err(|e| anyhow::anyhow!(e))?,
+        Err(_) => {
+            tracing::warn!("SAMA_ASSETS_FILE not set: serving PLACEHOLDER assets (fake mints)");
+            assets::placeholder_universe()
+        }
+    };
+    tracing::info!("asset universe: {} assets", defs.len());
     let key = std::env::var("COINGECKO_API_KEY").ok();
-    let source = Arc::new(CoinGecko::new(CoinGeckoConfig::demo(key)).map_err(|e| anyhow::anyhow!("{e}"))?);
+    let source = Arc::new(CoinGecko::new({ let mut c = match std::env::var("COINGECKO_PRO_KEY") { Ok(k) => CoinGeckoConfig::pro(k), Err(_) => CoinGeckoConfig::demo(key) }; c.allow_missing = std::env::var("SAMA_ALLOW_MISSING_PRICES").map(|v| v == "1").unwrap_or(false); c }).map_err(|e| anyhow::anyhow!("{e}"))?);
     let prices = Arc::new(PriceCache::new(source, assets::coin_refs(&defs)));
     if let Err(e) = prices.refresh().await {
         tracing::warn!("first price refresh failed: {e}; /readyz stays red until one succeeds");
     }
-    tokio::spawn(prices.clone().run(Duration::from_secs(10)));
+    tokio::spawn(prices.clone().run(Duration::from_secs(std::env::var("SAMA_PRICE_REFRESH_S").ok().and_then(|v| v.parse().ok()).unwrap_or(30))));
 
     let state = AppState::new(cfg, defs, prices, Arc::new(FakeChain::default()));
     let addr = env_or("SAMA_BIND", "127.0.0.1:8080");

@@ -7,12 +7,26 @@ use axum::middleware;
 use axum::routing::{get, post};
 use axum::Router;
 use std::sync::Arc;
-use tower_http::cors::{Any, CorsLayer};
+use axum::http::HeaderValue;
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::timeout::TimeoutLayer;
 use std::time::Duration;
 
 async fn fallback() -> ApiError {
     ApiError::new(ErrorCode::NotFound, "No such endpoint.")
+}
+
+/// Browser origins allowed to call the API: `SAMA_ALLOWED_ORIGINS` (comma separated). Unset means any origin, which is
+/// only acceptable for local development; the deployed service sets it to the app origin.
+fn cors() -> CorsLayer {
+    let base = CorsLayer::new().allow_methods(Any).allow_headers(Any).expose_headers([axum::http::HeaderName::from_static("x-request-id")]);
+    match std::env::var("SAMA_ALLOWED_ORIGINS") {
+        Ok(list) if !list.trim().is_empty() => {
+            let origins: Vec<HeaderValue> = list.split(',').filter_map(|o| HeaderValue::from_str(o.trim()).ok()).collect();
+            base.allow_origin(AllowOrigin::list(origins))
+        }
+        _ => base.allow_origin(Any),
+    }
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -37,8 +51,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(TimeoutLayer::with_status_code(axum::http::StatusCode::REQUEST_TIMEOUT, Duration::from_secs(10)))
-        // CORS is wide open for the skeleton; pin it to the app origins before deploying.
-        .layer(CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(Any).expose_headers([axum::http::HeaderName::from_static("x-request-id")]))
+        .layer(cors())
         .layer(middleware::from_fn(request_id::layer))
         .with_state(state)
 }

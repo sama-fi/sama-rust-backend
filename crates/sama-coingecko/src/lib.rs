@@ -84,14 +84,17 @@ pub struct CoinGeckoConfig {
     pub api_key: Option<String>,
     pub key_kind: KeyKind,
     pub timeout: Duration,
+    /// When true a coin the source has no price for is left out of the snapshot (the API then marks the asset
+    /// NO_PRICE_COVERAGE) instead of failing the whole refresh. It is still an error if nothing is priced.
+    pub allow_missing: bool,
 }
 
 impl CoinGeckoConfig {
     pub fn demo(api_key: Option<String>) -> Self {
-        Self { base_url: "https://api.coingecko.com/api/v3".into(), api_key, key_kind: KeyKind::Demo, timeout: Duration::from_secs(5) }
+        Self { base_url: "https://api.coingecko.com/api/v3".into(), api_key, key_kind: KeyKind::Demo, timeout: Duration::from_secs(5), allow_missing: false }
     }
     pub fn pro(api_key: String) -> Self {
-        Self { base_url: "https://pro-api.coingecko.com/api/v3".into(), api_key: Some(api_key), key_kind: KeyKind::Pro, timeout: Duration::from_secs(5) }
+        Self { base_url: "https://pro-api.coingecko.com/api/v3".into(), api_key: Some(api_key), key_kind: KeyKind::Pro, timeout: Duration::from_secs(5), allow_missing: false }
     }
 }
 
@@ -122,27 +125,39 @@ fn number_to_decimal(n: &serde_json::Number) -> Option<Decimal> {
 #[async_trait]
 impl PriceSource for CoinGecko {
     async fn fetch(&self, coins: &[CoinRef], now: Ms) -> Result<PriceSnapshot, PriceError> {
-        let ids = coins.iter().map(|c| c.coingecko_id.as_str()).collect::<Vec<_>>().join(",");
         let url = format!("{}/simple/price", self.cfg.base_url.trim_end_matches('/'));
-        let mut req = self.http.get(url).query(&[("ids", ids.as_str()), ("vs_currencies", "usd"), ("include_24hr_change", "true")]);
-        if let Some(key) = &self.cfg.api_key {
-            let header = if self.cfg.key_kind == KeyKind::Pro { "x-cg-pro-api-key" } else { "x-cg-demo-api-key" };
-            req = req.header(header, key);
+        // One request per 100 ids keeps the URL short; every chunk must succeed or the whole refresh fails.
+        let mut body: HashMap<String, Row> = HashMap::new();
+        for chunk in coins.chunks(100) {
+            let ids = chunk.iter().map(|c| c.coingecko_id.as_str()).collect::<Vec<_>>().join(",");
+            let mut req = self.http.get(&url).query(&[("ids", ids.as_str()), ("vs_currencies", "usd"), ("include_24hr_change", "true")]);
+            if let Some(key) = &self.cfg.api_key {
+                let header = if self.cfg.key_kind == KeyKind::Pro { "x-cg-pro-api-key" } else { "x-cg-demo-api-key" };
+                req = req.header(header, key);
+            }
+            let res = req.send().await.map_err(|e| PriceError::Http(e.to_string()))?;
+            if !res.status().is_success() {
+                return Err(PriceError::Status(res.status().as_u16()));
+            }
+            let part: HashMap<String, Row> = res.json().await.map_err(|e| PriceError::Parse(e.to_string()))?;
+            body.extend(part);
         }
-        let res = req.send().await.map_err(|e| PriceError::Http(e.to_string()))?;
-        if !res.status().is_success() {
-            return Err(PriceError::Status(res.status().as_u16()));
-        }
-        let body: HashMap<String, Row> = res.json().await.map_err(|e| PriceError::Parse(e.to_string()))?;
 
         let mut prices = BTreeMap::new();
         for c in coins {
-            let row = body.get(&c.coingecko_id).ok_or_else(|| PriceError::Missing(c.coingecko_id.clone()))?;
-            let usd = row.usd.as_ref().and_then(number_to_decimal).ok_or_else(|| PriceError::Missing(c.coingecko_id.clone()))?;
+            let usd = body.get(&c.coingecko_id).and_then(|r| r.usd.as_ref()).and_then(number_to_decimal);
+            let Some(usd) = usd else {
+                if self.cfg.allow_missing { continue; }
+                return Err(PriceError::Missing(c.coingecko_id.clone()));
+            };
             if usd <= Decimal::ZERO {
                 return Err(PriceError::Parse(format!("non-positive price for {}", c.coingecko_id)));
             }
-            prices.insert(c.symbol.clone(), PriceRow { price: Money(usd), change_24h_pct: row.usd_24h_change.unwrap_or(0.0) });
+            let change = body.get(&c.coingecko_id).and_then(|r| r.usd_24h_change).unwrap_or(0.0);
+            prices.insert(c.symbol.clone(), PriceRow { price: Money(usd), change_24h_pct: change });
+        }
+        if prices.is_empty() && !coins.is_empty() {
+            return Err(PriceError::Missing("every requested coin".into()));
         }
         Ok(PriceSnapshot { id: ulid::Ulid::new().to_string(), fetched_at: now, prices })
     }
@@ -260,7 +275,7 @@ mod tests {
     }
 
     fn client(server: &MockServer) -> CoinGecko {
-        CoinGecko::new(CoinGeckoConfig { base_url: server.uri(), api_key: Some("k".into()), key_kind: KeyKind::Demo, timeout: Duration::from_secs(2) }).unwrap()
+        CoinGecko::new(CoinGeckoConfig { base_url: server.uri(), api_key: Some("k".into()), key_kind: KeyKind::Demo, timeout: Duration::from_secs(2), allow_missing: false }).unwrap()
     }
 
     #[tokio::test]
@@ -284,6 +299,19 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_string(r#"{"usd-coin":{"usd":1}}"#)).mount(&server).await;
         assert!(matches!(client(&server).fetch(&coins(), 0).await, Err(PriceError::Missing(id)) if id == "nvidia-xstock"));
+    }
+
+    #[tokio::test]
+    async fn tolerant_mode_skips_a_missing_coin_but_never_returns_nothing() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_string(r#"{"usd-coin":{"usd":1}}"#)).mount(&server).await;
+        let c = CoinGecko::new(CoinGeckoConfig { base_url: server.uri(), api_key: None, key_kind: KeyKind::Demo, timeout: Duration::from_secs(2), allow_missing: true }).unwrap();
+        let snap = c.fetch(&coins(), 0).await.unwrap();
+        assert_eq!(snap.prices.len(), 1);
+        let empty = MockServer::start().await;
+        Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_string("{}")).mount(&empty).await;
+        let c = CoinGecko::new(CoinGeckoConfig { base_url: empty.uri(), api_key: None, key_kind: KeyKind::Demo, timeout: Duration::from_secs(2), allow_missing: true }).unwrap();
+        assert!(matches!(c.fetch(&coins(), 0).await, Err(PriceError::Missing(_))));
     }
 
     #[tokio::test]

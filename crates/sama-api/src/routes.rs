@@ -112,10 +112,10 @@ pub async fn assets(State(st): S) -> ApiResult<Vec<Asset>> {
             let tradable = row.is_some();
             Asset {
                 symbol: d.symbol.clone(),
-                label: d.symbol.label(),
-                name: d.name.into(),
+                label: d.label.clone(),
+                name: d.name.clone(),
                 kind: d.kind,
-                issuer: d.issuer.into(),
+                issuer: d.issuer.clone(),
                 mint: d.mint.clone(),
                 decimals: d.decimals,
                 token_program: d.token_program,
